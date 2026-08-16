@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAG Assistant — AI Document Intelligence</title>
+  <meta name="description" content="Query your documents using AI-powered Retrieval-Augmented Generation. Get grounded answers with source citations." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ============================================================ SIDEBAR ============================================================ -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <div class="logo">
+        <div class="logo-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <span class="logo-text">RAG<span class="logo-accent">AI</span></span>
+      </div>
+      <button class="sidebar-toggle" id="sidebarToggle" aria-label="Toggle sidebar">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <!-- Collections Panel -->
+    <div class="sidebar-section">
+      <h3 class="sidebar-section-title">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+        Collections
+        <button class="refresh-btn" id="refreshCollections" title="Refresh collections">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+      </h3>
+      <div class="collections-list" id="collectionsList">
+        <div class="loading-placeholder">
+          <div class="skeleton"></div>
+          <div class="skeleton" style="width:70%"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Active Collection Selector -->
+    <div class="sidebar-section">
+      <h3 class="sidebar-section-title">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12"/></svg>
+        Active Collection
+      </h3>
+      <select class="collection-select" id="activeCollection">
+        <option value="policy_documents">policy_documents</option>
+      </select>
+    </div>
+
+    <!-- Upload Panel -->
+    <div class="sidebar-section">
+      <h3 class="sidebar-section-title">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        Ingest Document
+      </h3>
+      <div class="upload-zone" id="uploadZone">
+        <input type="file" id="fileInput" accept=".pdf,.txt" hidden />
+        <div class="upload-icon">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        </div>
+        <p class="upload-hint">Drop PDF or TXT here</p>
+        <span class="upload-sub">or click to browse</span>
+      </div>
+      <div class="upload-file-info" id="uploadFileInfo" style="display:none">
+        <span class="file-icon">📄</span>
+        <span class="file-name" id="uploadFileName"></span>
+        <button class="remove-file-btn" id="removeFile" title="Remove file">✕</button>
+      </div>
+      <div class="upload-options">
+        <label class="upload-label">Collection name</label>
+        <input type="text" class="upload-input" id="ingestCollection" value="policy_documents" placeholder="collection name" />
+      </div>
+      <button class="upload-btn" id="uploadBtn" disabled>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        Ingest Document
+      </button>
+      <div class="upload-status" id="uploadStatus" style="display:none"></div>
+    </div>
+
+    <!-- Settings -->
+    <div class="sidebar-section">
+      <h3 class="sidebar-section-title">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93A10 10 0 0 0 12 2a10 10 0 0 0-7.07 2.93L4 5l1 1A10 10 0 0 0 2 12a10 10 0 0 0 3 7.07L4 20l1-1A10 10 0 0 0 12 22a10 10 0 0 0 7-2.93l1 1 1-1A10 10 0 0 0 22 12a10 10 0 0 0-2.93-7.07l1-1-1-1z" style="display:none"/></svg>
+        Query Settings
+      </h3>
+      <div class="settings-row">
+        <label class="settings-label">Results (K)</label>
+        <div class="settings-control">
+          <input type="range" id="nResults" min="1" max="10" value="4" class="range-slider" />
+          <span class="range-value" id="nResultsVal">4</span>
+        </div>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label">Min similarity</label>
+        <div class="settings-control">
+          <input type="range" id="minScore" min="0" max="100" value="0" class="range-slider" />
+          <span class="range-value" id="minScoreVal">0.00</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="api-status" id="apiStatus">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusText">Connecting...</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============================================================ MAIN ============================================================ -->
+  <main class="main" id="main">
+
+    <!-- Top bar -->
+    <header class="topbar">
+      <button class="sidebar-open-btn" id="sidebarOpenBtn" aria-label="Open sidebar">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <div class="topbar-title">
+        <h1>Document Intelligence</h1>
+        <span class="topbar-subtitle">Ask anything about your documents</span>
+      </div>
+      <button class="clear-chat-btn" id="clearChat" title="Clear conversation">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+        Clear
+      </button>
+    </header>
+
+    <!-- Chat area -->
+    <section class="chat-area" id="chatArea">
+      <!-- Welcome State -->
+      <div class="welcome-state" id="welcomeState">
+        <div class="welcome-orb"></div>
+        <div class="welcome-icon">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <h2 class="welcome-title">RAG Document Assistant</h2>
+        <p class="welcome-desc">Ask questions about your ingested documents.<br />Get grounded answers with exact source citations.</p>
+        <div class="example-queries">
+          <p class="example-label">Try asking</p>
+          <div class="examples-grid">
+            <button class="example-chip" data-query="What is the procedure for handling regulatory complaints?">What is the procedure for handling regulatory complaints?</button>
+            <button class="example-chip" data-query="What are the SLA targets for support tickets?">What are the SLA targets for support tickets?</button>
+            <button class="example-chip" data-query="How are data breaches reported and handled?">How are data breaches reported and handled?</button>
+            <button class="example-chip" data-query="What is the identity verification process for account recovery?">What is the identity verification process for account recovery?</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Messages container -->
+      <div class="messages" id="messages"></div>
+    </section>
+
+    <!-- Input area -->
+    <footer class="input-area">
+      <div class="input-wrapper">
+        <textarea
+          id="queryInput"
+          class="query-input"
+          placeholder="Ask a question about your documents..."
+          rows="1"
+          maxlength="2000"
+        ></textarea>
+        <button class="send-btn" id="sendBtn" disabled aria-label="Send message">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+          </svg>
+        </button>
+      </div>
+      <p class="input-hint">Answers are grounded in your documents · <span id="collectionBadge">policy_documents</span></p>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
