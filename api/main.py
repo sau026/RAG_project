@@ -12,11 +12,18 @@ import os
 import sys
 import shutil
 import tempfile
-from typing import Optional
+import json
+import asyncio
 
-from fastapi import FastAPI, File, UploadFile, HTTPException, Form
+
+from fastapi import FastAPI, File, UploadFile, HTTPException, Form, Header
+from fastapi.responses import StreamingResponse
+
+# Import memory utilities
+from memory.db import get_history, add_turn, init_db, purge_session
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from typing import Optional
 
 # Ensure project root is in Python path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -46,6 +53,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.on_event("startup")
+def startup_event():
+    init_db()
 
 # ---------------------------------------------------------------------------
 # Shared Instances
@@ -184,8 +196,9 @@ async def ingest_document(
         os.unlink(tmp_path)
 
 
-@app.post("/query", response_model=QueryResponse, tags=["Query"])
-def query_documents(request: QueryRequest):
+@app.post("/query", tags=["Query"])
+async def query_documents(request: QueryRequest, x_session_id: Optional[str] = Header(None, alias="X-Session-ID")):
+
     """
     Query indexed documents and receive a grounded AI-generated answer.
 
@@ -193,51 +206,90 @@ def query_documents(request: QueryRequest):
     to produce a grounded answer with citations referencing source documents.
     """
     try:
-        indexer = get_indexer(request.collection_name)
-
-        # Check the collection has data
-        stats = indexer.get_stats()
-        if stats["total_chunks"] == 0:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Collection '{request.collection_name}' is empty. Please ingest documents first."
-            )
-
-        # Retrieve
-        retriever = Retriever(collection_name=request.collection_name, indexer=indexer)
-        matched_chunks = retriever.retrieve(
-            query_text=request.query,
-            n_results=request.n_results,
-            min_similarity_score=request.min_similarity_score
-        )
-        formatted_context = retriever.format_context(matched_chunks)
-
-        # Generate
         generator = RAGGenerator()
-        result = generator.generate_answer(
-            query=request.query,
-            context=formatted_context,
-            retrieved_chunks=matched_chunks
-        )
 
-        citations = [
-            Citation(
-                citation_label=c["citation_label"],
-                file_name=c["file_name"],
-                chunk_id=c["chunk_id"],
-                similarity_score=c["similarity_score"]
+        # Route the query: RETRIEVAL or GENERAL
+        route = generator.determine_route(request.query)
+        is_general = (route == "GENERAL")
+
+        matched_chunks = []
+        formatted_context = ""
+        citations = []
+
+        if not is_general:
+            indexer = get_indexer(request.collection_name)
+
+            # Check the collection has data
+            stats = indexer.get_stats()
+            if stats["total_chunks"] == 0:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Collection '{request.collection_name}' is empty. Please ingest documents first."
+                )
+
+            # Retrieve
+            retriever = Retriever(collection_name=request.collection_name, indexer=indexer)
+            matched_chunks = retriever.retrieve(
+                query_text=request.query,
+                n_results=request.n_results,
+                min_similarity_score=request.min_similarity_score
             )
-            for c in result.get("citations", [])
-        ]
+            formatted_context = retriever.format_context(matched_chunks)
 
-        return QueryResponse(
-            query=request.query,
-            answer=result["answer"],
-            citations=citations,
-            retrieved_count=result.get("retrieved_count", 0),
-            model_used=result["model_used"],
-            collection_name=request.collection_name
-        )
+            # Build citations list
+            for idx, chunk in enumerate(matched_chunks, 1):
+                meta = chunk.get("metadata", {})
+                citations.append({
+                    "citation_label": f"[Source {idx}]",
+                    "file_name":      meta.get("file_name", "Unknown"),
+                    "chunk_id":       chunk.get("chunk_id", ""),
+                    "similarity_score": chunk.get("similarity_score", 0.0),
+                })
+
+        # Retrieve history if a session ID is provided
+        history = []
+        if x_session_id:
+            history = get_history(x_session_id, limit=5)
+
+        model_used = generator.model_name or generator.active_backend
+
+        async def response_streamer():
+            # 1. Send initial info
+            yield json.dumps({
+                "event": "info",
+                "citations": citations,
+                "model_used": f"{model_used} (Router: {route})",
+                "retrieved_count": len(matched_chunks)
+            }) + "\n"
+
+            # Use generator's stream generator to get response tokens
+            full_answer = ""
+            for token in generator.generate_answer_stream(
+                query=request.query,
+                context=formatted_context,
+                retrieved_chunks=matched_chunks,
+                history=history,
+                is_general=is_general
+            ):
+                full_answer += token
+                yield json.dumps({
+                    "event": "token",
+                    "text": token
+                }) + "\n"
+                # Yield control to the event loop
+                await asyncio.sleep(0.001)
+
+            # Persist this turn if a session ID is provided
+            if x_session_id:
+                chunk_ids = ",".join([c["chunk_id"] for c in citations])
+                add_turn(x_session_id, request.query, full_answer, chunk_ids)
+
+            # 2. Send done signal
+            yield json.dumps({
+                "event": "done"
+            }) + "\n"
+
+        return StreamingResponse(response_streamer(), media_type="text/event-stream")
 
     except HTTPException:
         raise
@@ -274,3 +326,30 @@ def list_collections():
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to list collections: {e}")
+
+
+@app.post("/session/clear", tags=["Session"])
+def clear_session(x_session_id: Optional[str] = Header(None, alias="X-Session-ID")):
+    """
+    Clear the conversation history for the current session.
+    """
+    try:
+        if x_session_id:
+            purge_session(x_session_id)
+        return {"status": "success", "detail": "Session history cleared."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to clear session: {e}")
+
+
+@app.get("/session/history", tags=["Session"])
+def get_session_history(x_session_id: Optional[str] = Header(None, alias="X-Session-ID")):
+    """
+    Retrieve the conversation history for the current session.
+    """
+    try:
+        if x_session_id:
+            # Retrieve up to 50 turns for UI history reload
+            return get_history(x_session_id, limit=50)
+        return []
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to load history: {e}")

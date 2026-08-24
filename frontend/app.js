@@ -8,11 +8,21 @@ const API_BASE = 'http://localhost:8000';
 // ============================================================
 // State
 // ============================================================
+function getOrCreateSessionId() {
+  let sessionId = localStorage.getItem('rag_session_id');
+  if (!sessionId) {
+    sessionId = 'session_' + Math.random().toString(36).substring(2, 15) + '_' + Date.now();
+    localStorage.setItem('rag_session_id', sessionId);
+  }
+  return sessionId;
+}
+
 const state = {
   messages: [],
   isLoading: false,
   selectedFile: null,
   collections: [],
+  sessionId: getOrCreateSessionId(),
 };
 
 // ============================================================
@@ -52,15 +62,23 @@ const dom = {
 // API Helpers
 // ============================================================
 async function apiGet(path) {
-  const res = await fetch(`${API_BASE}${path}`);
+  const headers = {};
+  if (state.sessionId) {
+    headers['X-Session-ID'] = state.sessionId;
+  }
+  const res = await fetch(`${API_BASE}${path}`, { headers });
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
 
 async function apiPost(path, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (state.sessionId) {
+    headers['X-Session-ID'] = state.sessionId;
+  }
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: headers,
     body: JSON.stringify(body),
   });
   if (!res.ok) {
@@ -71,8 +89,13 @@ async function apiPost(path, body) {
 }
 
 async function apiPostForm(path, formData) {
+  const headers = {};
+  if (state.sessionId) {
+    headers['X-Session-ID'] = state.sessionId;
+  }
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
+    headers: headers,
     body: formData,
   });
   if (!res.ok) {
@@ -262,22 +285,95 @@ async function sendQuery() {
   // Show typing
   const typing = appendTypingIndicator();
   setLoading(true);
+  let hasRemovedTyping = false;
 
   try {
-    const data = await apiPost('/query', {
-      query,
-      collection_name: collection,
-      n_results: nResults,
-      min_similarity_score: minScore,
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.sessionId) {
+      headers['X-Session-ID'] = state.sessionId;
+    }
+    const response = await fetch(`${API_BASE}/query`, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify({
+        query,
+        collection_name: collection,
+        n_results: nResults,
+        min_similarity_score: minScore,
+      }),
     });
-    removeTypingIndicator();
-    appendMessage('assistant', data.answer, {
-      citations: data.citations,
-      model_used: data.model_used,
-      retrieved_count: data.retrieved_count,
-    });
+
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({ detail: 'Unknown error' }));
+      throw new Error(err.detail || `API error ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let assistantMessageEl = null;
+    let bubbleEl = null;
+    let accumulatedAnswer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop(); // Keep partial line in buffer
+
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const chunk = JSON.parse(line);
+          if (chunk.event === 'info') {
+            removeTypingIndicator();
+            hasRemovedTyping = true;
+            assistantMessageEl = appendMessage('assistant', '', {
+              citations: chunk.citations,
+              model_used: chunk.model_used,
+              retrieved_count: chunk.retrieved_count,
+            });
+            bubbleEl = assistantMessageEl.querySelector('.message-bubble');
+          } else if (chunk.event === 'token') {
+            if (!hasRemovedTyping) {
+              removeTypingIndicator();
+              hasRemovedTyping = true;
+              assistantMessageEl = appendMessage('assistant', '', {});
+              bubbleEl = assistantMessageEl.querySelector('.message-bubble');
+            }
+            accumulatedAnswer += chunk.text;
+            if (bubbleEl) {
+              bubbleEl.innerHTML = formatText(accumulatedAnswer);
+            }
+            scrollToBottom();
+          } else if (chunk.event === 'done') {
+            // Stream complete
+          }
+        } catch (errJson) {
+          console.error('Error parsing streaming JSON line:', errJson, line);
+        }
+      }
+    }
+
+    // Flush remaining buffer if any
+    if (buffer.trim()) {
+      try {
+        const chunk = JSON.parse(buffer);
+        if (chunk.event === 'token') {
+          accumulatedAnswer += chunk.text;
+          if (bubbleEl) bubbleEl.innerHTML = formatText(accumulatedAnswer);
+        }
+      } catch (errJson) {
+        console.error('Error parsing trailing buffer:', errJson, buffer);
+      }
+    }
+
   } catch (e) {
-    removeTypingIndicator();
+    if (!hasRemovedTyping) {
+      removeTypingIndicator();
+    }
     appendError(`Query failed: ${e.message}`);
   } finally {
     setLoading(false);
@@ -392,7 +488,17 @@ dom.queryInput.addEventListener('input', () => {
 });
 
 // Clear chat
-dom.clearChat.addEventListener('click', () => {
+dom.clearChat.addEventListener('click', async () => {
+  try {
+    // Clear chat in backend database
+    await apiPost('/session/clear', {});
+  } catch (e) {
+    console.error('Failed to clear backend session:', e);
+  }
+  // Generate a new session ID for a fresh conversation
+  localStorage.removeItem('rag_session_id');
+  state.sessionId = getOrCreateSessionId();
+
   dom.messages.innerHTML = '';
   showWelcome(true);
 });
@@ -441,11 +547,41 @@ dom.sidebarToggle.addEventListener('click', closeSidebar);
 dom.sidebarOpenBtn.addEventListener('click', openSidebar);
 overlay.addEventListener('click', closeSidebar);
 
+async function loadChatHistory() {
+  if (!state.sessionId) return;
+  try {
+    const history = await apiGet('/session/history');
+    if (history && history.length) {
+      dom.messages.innerHTML = '';
+      showWelcome(false);
+      history.forEach(turn => {
+        appendMessage('user', turn.question);
+        
+        // Build citations in the same format if chunk_ids is present
+        const extra = {};
+        if (turn.chunk_ids) {
+          extra.citations = turn.chunk_ids.split(',').filter(Boolean).map(cid => ({
+            citation_label: '[Source]',
+            file_name: 'Document excerpt',
+            chunk_id: cid,
+            similarity_score: 1.0,
+          }));
+        }
+        
+        appendMessage('assistant', turn.answer, extra);
+      });
+    }
+  } catch (e) {
+    console.error('Failed to load chat history:', e);
+  }
+}
+
 // ============================================================
 // Init
 // ============================================================
 (async () => {
   await checkHealth();
   await loadCollections();
+  await loadChatHistory();
   setInterval(checkHealth, 30_000);
 })();
